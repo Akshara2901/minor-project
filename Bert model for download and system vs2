@@ -1,0 +1,91 @@
+from transformers import AutoTokenizer, AutoModel
+import os
+import torch
+import mysql.connector
+from sklearn.metrics.pairwise import cosine_similarity
+
+# Step 1: Load BERT Model and Tokenizer
+model_name = "sentence-transformers/all-MiniLM-L6-v2"  # Optimized for semantic similarity
+tokenizer = AutoTokenizer.from_pretrained(model_name)
+model = AutoModel.from_pretrained(model_name)
+
+def get_embedding(text):
+    """Generate a sentence embedding for the input text using BERT."""
+    inputs = tokenizer(text, return_tensors="pt", truncation=True, padding=True, max_length=512)
+    with torch.no_grad():
+        outputs = model(**inputs)
+    # Use mean pooling to create a single vector
+    embedding = outputs.last_hidden_state.mean(dim=1)
+    return embedding
+
+def read_text_from_file(file_path):
+    """Read text from a file with error handling for encoding issues."""
+    for encoding in ["utf-8", "latin1", "cp1252"]:
+        try:
+            with open(file_path, "r", encoding=encoding) as file:
+                return file.read()
+        except Exception:
+            continue
+    print(f"Failed to read file: {file_path}")
+    return None
+
+# Step 2: Dynamically Fetch File from Downloads Folder
+downloads_folder = os.path.join(os.path.expanduser("~"), "Downloads")
+file_name = "example.txt"  # Replace with the file name you want to check
+file1_path = os.path.join(downloads_folder, file_name)
+
+if os.path.exists(file1_path):
+    file1_text = read_text_from_file(file1_path)
+    if not file1_text:
+        print(f"Failed to read file content: {file1_path}")
+        exit()
+else:
+    print(f"File not found in Downloads: {file1_path}")
+    exit()
+
+# Step 3: Generate Embedding for the File from Downloads
+embedding1 = get_embedding(file1_text)
+
+# Step 4: Connect to MySQL Database and Compare with Records
+try:
+    db_connection = mysql.connector.connect(
+        host="your_host",  # e.g., "localhost"
+        user="your_user",  # e.g., "root"
+        password="your_password",  # e.g., "password"
+        database="your_database"  # e.g., "test_db"
+    )
+    cursor = db_connection.cursor()
+    query = "SELECT id, text_column FROM your_table;"  # Replace with your table and column names
+    cursor.execute(query)
+    db_records = cursor.fetchall()
+
+    # Step 5: Compare File Embedding with Database Embeddings
+    most_similar_record_id = None
+    highest_similarity = -1
+    most_similar_location = None
+
+    for record_id, db_text in db_records:
+        db_embedding = get_embedding(db_text)
+        similarity = cosine_similarity(embedding1.numpy(), db_embedding.numpy())[0][0]
+
+        # Update the most similar match
+        if similarity > highest_similarity:
+            highest_similarity = similarity
+            most_similar_record_id = record_id
+            most_similar_location = f"Database ID: {record_id}"
+
+    # Step 6: Output Result
+    if highest_similarity > 0.9:  # Threshold for considering a duplicate
+        print(f"Duplicate found in database!")
+        print(f"Location: {most_similar_location}")
+        print(f"Similarity Score: {highest_similarity:.4f}")
+    else:
+        print("No duplicate found in the database.")
+
+except mysql.connector.Error as err:
+    print(f"Error connecting to MySQL: {err}")
+finally:
+    if cursor:
+        cursor.close()
+    if db_connection:
+        db_connection.close()
